@@ -19,6 +19,8 @@ class ActionResult(BaseModel):
     ok: bool
     message: str
     entry: dict[str, Any] | None = None
+    # 备用实例受理但尚未落库的排队提交信息（outbox 编号可用于后续追查）。
+    queued: dict[str, Any] | None = None
 
 
 class EntryPayload(BaseModel):

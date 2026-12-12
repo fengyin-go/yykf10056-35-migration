@@ -31,6 +31,7 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  queued?: { id: number; module: string; status: string } | null
 }
 
 export type OverviewResult = {

@@ -6,10 +6,12 @@ import io
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
+from app.deployment import coordinator
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.store import WriteRejectedError
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -83,16 +85,52 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 
 
 @router.post("/{module}", response_model=ActionResult)
-def create_entry(module: str, payload: EntryPayload) -> ActionResult:
+def create_entry(module: str, payload: EntryPayload):
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    try:
+        entry, missing = service.create_entry(payload.values)
+    except WriteRejectedError as rejected:
+        # 备用实例不直接写入：登记进 outbox 排队，业务行保持原样，不算已登记。
+        queued = coordinator.enqueue(module=module, payload=payload.model_dump())
+        return JSONResponse(
+            status_code=202,
+            content=ActionResult(
+                ok=True,
+                message=(
+                    f"本实例为备用节点不接收写入，登记请求已排队（编号 {queued['id']}），"
+                    f"将由主实例办理。{rejected}"
+                ),
+                queued=queued,
+            ).model_dump(),
+        )
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
-def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
+def run_action(module: str, entry_id: int, payload: ActionPayload):
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    try:
+        entry, message = service.run_action(entry_id, payload.action.strip())
+    except WriteRejectedError as rejected:
+        # 切换期间打到备用实例的动作只排队、不落库；
+        # 原记录状态不变，排队中的提交绝不会被当作已签收/已发布。
+        queued = coordinator.enqueue(
+            module=module,
+            payload=payload.model_dump(),
+            entry_id=entry_id,
+            action=payload.action.strip(),
+        )
+        return JSONResponse(
+            status_code=202,
+            content=ActionResult(
+                ok=True,
+                message=(
+                    f"本实例为备用节点不接收写入，动作「{payload.action.strip()}」已排队"
+                    f"（编号 {queued['id']}），将由主实例办理。{rejected}"
+                ),
+                queued=queued,
+            ).model_dump(),
+        )
     return ActionResult(ok=entry is not None, message=message, entry=entry)

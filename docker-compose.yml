@@ -1,3 +1,10 @@
+# 工作台 Compose 部署：
+# - backend 的 SQLite 与节点身份落在命名卷 workbench-data（挂载到 /srv/data），
+#   容器停机/重建后重新挂回同一卷，农技交接、季末计划、真实签收等数据按原编号继续可用。
+# - 同一卷可被多个后端实例共享，主备选举与写入闸门在库内协调，
+#   任意时刻只有一个实例（active）真正接收写入。
+# - WORKBENCH_DEPLOY_TOKEN 是部署核验联的管理凭据（接管/退位/重投/作废），
+#   生产请通过环境或 .env 覆盖，不要把真实令牌写进仓库。
 services:
   backend:
     build: ./backend
@@ -5,6 +12,51 @@ services:
       - "8000:8000"
     environment:
       - APP_ENV=local
+      # 数据库在共享命名卷；节点身份文件用独立卷，重建容器身份不变、两个实例互不串用。
+      - WORKBENCH_DB=/srv/data/workbench.sqlite3
+      - WORKBENCH_IDENTITY_FILE=/srv/identity/node.identity
+      - WORKBENCH_NODE_URL=http://127.0.0.1:8000
+      - WORKBENCH_NODE_NAME=backend
+      - WORKBENCH_DEPLOY_TOKEN=${WORKBENCH_DEPLOY_TOKEN:-local-deploy-token}
+      - WORKBENCH_NODE_TTL=20
+    volumes:
+      - workbench-data:/srv/data
+      - workbench-identity:/srv/identity
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health').status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  # 新实例（滚动切换的第二个部署入口）。默认不起，演练时执行：
+  #   docker compose --profile canary up -d backend-canary
+  # 与旧实例共享同一个数据卷，启动后参与选举；旧实例失活超过 TTL 即由它接管。
+  backend-canary:
+    profiles: ["canary"]
+    build: ./backend
+    ports:
+      - "8001:8000"
+    environment:
+      - APP_ENV=local
+      - WORKBENCH_DB=/srv/data/workbench.sqlite3
+      - WORKBENCH_IDENTITY_FILE=/srv/identity/node.identity
+      - WORKBENCH_NODE_URL=http://127.0.0.1:8001
+      - WORKBENCH_NODE_NAME=backend-canary
+      - WORKBENCH_DEPLOY_TOKEN=${WORKBENCH_DEPLOY_TOKEN:-local-deploy-token}
+      - WORKBENCH_NODE_TTL=20
+    volumes:
+      - workbench-data:/srv/data
+      - workbench-identity-canary:/srv/identity
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health').status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
   frontend:
     build: ./frontend
     ports:
@@ -14,3 +66,13 @@ services:
       VITE_PROXY_TARGET: http://backend:8000
     depends_on:
       - backend
+
+volumes:
+  # 工作台唯一权威数据卷：SQLite 数据库，所有后端实例共享，主备选举在库内完成。
+  workbench-data:
+    name: workbench-data
+  # 各实例自己的节点身份卷：容器重建身份不变，两个实例互不串用。
+  workbench-identity:
+    name: workbench-identity
+  workbench-identity-canary:
+    name: workbench-identity-canary

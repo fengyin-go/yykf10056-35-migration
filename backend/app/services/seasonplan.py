@@ -8,7 +8,15 @@ class SeasonplanService(BaseModuleService):
     MODULE = "seasonplan"
     ENTITY = "季末计划"
     OPERATION_TERM = "发布计划"
-    ACTION_HOLD = {'action': '发布计划', 'source': 'change', 'match_field': '生效版本', 'source_status': '待确认', 'message': '本季还有待确认的变更单，请先签收变更。'}
+    # 发布核验：同版本的变更只有“已确认”（真实已签）才算数；
+    # 草稿、待确认都视为未签收，排队中的签收也不算已办，全部拦住发布。
+    ACTION_HOLD = {
+        'action': '发布计划',
+        'source': 'change',
+        'match_field': '生效版本',
+        'blocking_statuses': ['草稿', '待确认'],
+        'message': '本季还有未真实签收的变更单，请先完成变更签收。',
+    }
     LIST_FIELDS = ["季度名称", "耕种方案", "植保方案", "收割方案", "登记编号", "负责人", "生效版本", "备注说明"]
     REQUIRED_FIELDS = ["季度名称", "耕种方案", "植保方案"]
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]

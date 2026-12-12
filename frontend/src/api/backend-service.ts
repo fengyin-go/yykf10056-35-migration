@@ -31,6 +31,7 @@ export async function createEntry(
     method: 'POST',
     body: JSON.stringify({ values }),
   })
+  if (!response.ok && response.status !== 202) throw new Error('业务数据写入失败')
   return await response.json()
 }
 
@@ -43,6 +44,8 @@ export async function runAction(
     method: 'POST',
     body: JSON.stringify({ action }),
   })
+  // 202 = 当前实例为备用节点，动作已进 outbox 排队，不算失败、也不算已办。
+  if (!response.ok && response.status !== 202) throw new Error('业务动作执行失败')
   return await response.json()
 }
 

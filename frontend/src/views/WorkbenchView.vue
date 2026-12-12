@@ -91,6 +91,35 @@
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
 
+    <div v-if="queuedNotice" class="queued-notice" data-testid="queued-notice">
+      <p>{{ queuedNotice.message }}</p>
+      <p class="queued-hint">该提交尚未落库、不会被当作已办；可用排队编号 <strong>{{ queuedNotice.queued?.id }}</strong> 在下方追查位置。</p>
+      <button class="btn small" type="button" @click="loadOutbox">查看排队进度</button>
+    </div>
+
+    <div class="cross-module">
+      <h3>部署排队追查</h3>
+      <p class="page-desc">切换期间打到备用实例的登记/动作在此排队，由主实例按编号顺序办理；凭排队编号可追查此轮处在什么位置。</p>
+      <div class="page-actions">
+        <button class="btn small" data-testid="load-outbox" type="button" @click="loadOutbox">刷新排队列表</button>
+      </div>
+      <div v-if="outboxItems.length" class="table-scroll"><table class="data-table">
+        <thead>
+          <tr><th>排队编号</th><th>模块</th><th>动作</th><th>状态</th><th>尝试</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in outboxItems" :key="item.id" :data-testid="`outbox-${item.id}`">
+            <td>{{ item.id }}</td>
+            <td>{{ item.module }}</td>
+            <td>{{ item.action ?? '登记' }}</td>
+            <td>{{ item.status }}</td>
+            <td>{{ item.attempts }}</td>
+            <td>{{ item.last_error ?? item.result?.message ?? '—' }}</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </div>
+
     <div v-if="crossLinks.length" class="cross-module">
       <h3>跨模块联动</h3>
       <div class="cross-grid">
@@ -117,7 +146,8 @@ import {
   runAction as applyAction,
   CROSS_MODULE_MAP,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import { fetchOutbox, type OutboxItem } from '@/api/deployment'
+import type { ActionResult, EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -129,6 +159,8 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const queuedNotice = ref<ActionResult | null>(null)
+const outboxItems = ref<OutboxItem[]>([])
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -169,6 +201,14 @@ async function submitCreate() {
   errorMessage.value = ''
   try {
     const result = await createEntry(meta.key, createValues.value)
+    if (result.queued) {
+      // 备用实例：已排队未落库，弹窗关闭但明确提示，不伪装成登记成功。
+      queuedNotice.value = result
+      showCreate.value = false
+      await loadOutbox()
+      await reload()
+      return
+    }
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
     await reload()
@@ -183,10 +223,24 @@ async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
-    if (!result.ok) throw new Error(result.message)
+    if (result.queued) {
+      queuedNotice.value = result
+      await loadOutbox()
+    } else if (!result.ok) {
+      throw new Error(result.message)
+    }
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function loadOutbox() {
+  try {
+    const payload = await fetchOutbox()
+    outboxItems.value = payload.items
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '排队列表读取失败'
   }
 }
 

@@ -80,13 +80,35 @@ class BaseModuleService:
             field = hold['match_field']
             if not entry.get(field):
                 return None, f"缺少{field}，无法核验"
-            if any(row.get(field) == entry[field] and row['status'] == hold['source_status']
-                   for row in store.rows(hold['source'])):
+            # 只有真实已签（已确认）的源记录才放行；草稿/待确认都不能当成已办。
+            blocking_statuses = hold.get("blocking_statuses", ["草稿", "待确认"])
+            if any(
+                row.get(field) == entry[field] and row.get("status") in blocking_statuses
+                for row in store.rows(hold['source'])
+            ):
                 return None, hold['message']
+            # 尚在 outbox 排队的签收动作同样不算已办，先拦住发布。
+            if self._has_queued_source_action(hold['source'], entry[field], field):
+                return None, "关联变更的签收仍在排队办理，尚未真实签收，暂不能发布。"
         entry["status"] = target
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
         return entry, f"{self.ENTITY}已{action}"
+
+    @staticmethod
+    def _has_queued_source_action(module: str, version: Any, field: str) -> bool:
+        """检查 outbox 中是否存在针对该版本对应源记录的排队写动作。"""
+        try:
+            from app.deployment import OUTBOX_QUEUED, coordinator
+        except Exception:
+            return False
+        for item in coordinator.list_outbox(OUTBOX_QUEUED):
+            if item.get("module") != module:
+                continue
+            source = store.find(module, item.get("entry_id")) if item.get("entry_id") else None
+            if source is not None and source.get(field) == version:
+                return True
+        return False
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""
